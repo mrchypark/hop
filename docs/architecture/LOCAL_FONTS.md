@@ -43,3 +43,19 @@ HOP는 `third_party/rhwp`를 수정하지 않고, 데스크톱 셸과 studio hos
   함께 패키징한다. 폰트 소스는 고정 upstream의 `ttfs/opensource`이며 Tauri resource API로 찾는다.
 
 이 규칙 덕분에 upstream `rhwp`를 건드리지 않고도 editor와 PDF export가 같은 high-level font discovery policy를 따른다.
+
+## 수식 글리프 대체 — Problem 1-Pager
+
+- **배경과 문제:** Canvas2D는 일부 수식을 `HyhwpEQ`·`HancomEQN` 전용 문자 코드로 그린다. 원본 글꼴이 없으면 번들 Latin Modern Math도 이 코드를 그대로 읽지 못해 변수·숫자·연산자가 네모로 보인다.
+- **목표:** 원본 글꼴을 우선하고, 없을 때만 고정된 rhwp의 수식 문자 대응표에 따라 일반 유니코드로 표시한다. 엔진이 정한 위치, 크기, 기울기를 유지한다.
+- **제외 범위와 제약:** 문서 데이터, 본문 사용자 정의 문자, PDF 변환, OS 글꼴, upstream 소스는 바꾸지 않는다. 새 글꼴 파일을 배포하지 않는다.
+- **구현:** `font-loader.ts`가 기존 번들 글꼴 `LatinModernMath-Regular.woff2`를 미리 로드한다. `src/upstream/equation-canvas.ts`는 페이지 전체 또는 일부를 그리는 동안에만 해당 Canvas2D 컨텍스트에 대체 규칙을 적용한다. 전역 프로토타입은 수정하지 않는다.
+- **복구:** 문제가 있으면 HOP의 Canvas2D 어댑터 연결과 수식 글꼴 미리 로드 설정만 되돌린다. 문서 변환이나 재저장은 필요 없다.
+
+### 확인한 사례와 한계
+
+macOS 독립 실행형 HOP에서 `insertEquation`으로 넣은 `a^2 + b^2 = c^2`를 HWP로 저장하고 다시 열어 확인했다. 수정 전에는 여덟 글리프가 모두 가위표가 든 네모로 보였다. 수정 후에는 변수, 덧셈 기호, 등호가 읽히고 세 개의 2가 위첨자로 표시됐다.
+
+`src/host/equation-renderer.test.ts`는 매번 빈 문서에 같은 수식을 삽입하고 번들 WASM이 Canvas2D에 전달하는 문자와 글자 크기를 검사한다. 로컬 글꼴이 감지된 경우와 본문 사용자 정의 문자를 건드리지 않는지도 검사한다. 이 테스트는 실제 화면의 픽셀을 비교하지 않는다.
+
+대체 대상은 rhwp 0.9.1이 두 수식 글꼴로 한 글자씩 그리는 코드 중 대응표에 있는 문자뿐이다. 알 수 없는 코드와 감지된 원본 글꼴은 그대로 둔다. 원본 글꼴과 획 모양이 완전히 같지는 않다. rhwp를 갱신할 때는 수식 코드와 그리기 방식이 바뀌었는지 확인한다. 이번 화면 검증 범위에는 Windows·Linux, HWPX 재열기, PDF·SVG 출력이 포함되지 않는다.

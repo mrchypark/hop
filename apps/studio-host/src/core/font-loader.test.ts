@@ -27,9 +27,10 @@ describe('font loader', () => {
     await loadWebFonts(undefined, progress);
     await loadWebFonts(undefined, progress);
 
-    expect(progress).toHaveBeenNthCalledWith(1, 1, 2);
-    expect(progress).toHaveBeenNthCalledWith(2, 2, 2);
-    expect(progress).toHaveBeenCalledTimes(2);
+    expect(progress).toHaveBeenNthCalledWith(1, 1, 3);
+    expect(progress).toHaveBeenNthCalledWith(3, 3, 3);
+    expect(progress).toHaveBeenCalledTimes(3);
+    expect(fontFaces.filter(face => face.name === 'Latin Modern Math')).toHaveLength(1);
     expect(fontFaces.some((face) => face.name === '함초롬바탕')).toBe(true);
     expect(fontFaces.some((face) => face.name === '함초롬돋움')).toBe(true);
   });
@@ -60,7 +61,7 @@ describe('font loader', () => {
     await loadWebFonts(['돋움', '굴림', '새굴림'], progress);
 
     const notoSansLoads = fontFaces.filter((face) => face.source.includes('NotoSansKR-Regular.woff2'));
-    expect(progress).toHaveBeenCalledTimes(2);
+    expect(progress).toHaveBeenCalledTimes(3);
     expect(notoSansLoads.some((face) => face.name === '돋움')).toBe(true);
     expect(notoSansLoads.some((face) => face.name === '굴림')).toBe(true);
     expect(notoSansLoads.some((face) => face.name === '새굴림')).toBe(true);

@@ -1,4 +1,4 @@
-export { WasmBridge } from '@upstream/core/wasm-bridge';
+export { EquationCanvasBridge as WasmBridge } from './equation-canvas';
 export { EventBus } from '@upstream/core/event-bus';
 export { DocumentDirtyState } from '@upstream/core/document-dirty-state';
 export { userSettings } from '@upstream/core/user-settings';

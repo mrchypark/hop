@@ -5,6 +5,7 @@ mod font_catalog;
 mod linux_runtime;
 #[cfg(target_os = "macos")]
 mod macos_recent_documents;
+mod mcp;
 #[cfg(target_os = "macos")]
 mod menu;
 mod pdf_export;
@@ -20,9 +21,7 @@ mod windows;
 
 use std::path::{Path, PathBuf};
 use std::{env, ffi::OsStr};
-#[cfg(target_os = "macos")]
-use tauri::RunEvent;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, RunEvent};
 
 use commands::{
     cancel_app_quit, check_external_modification, clear_recent_documents, close_document,
@@ -32,7 +31,7 @@ use commands::{
     open_document_tracking, prepare_document_open, prepare_staged_hwp_pdf_export,
     prepare_staged_hwp_save, print_webview, query_document, read_local_font,
     record_recent_document, render_document_preview, render_page_svg, reveal_in_folder,
-    take_pending_open_paths,
+    save_mcp_document, take_pending_open_paths,
 };
 use state::AppState;
 use updates::{get_update_state, restart_to_apply_update, start_update_install};
@@ -44,11 +43,11 @@ pub fn run() {
     let app = tauri::Builder::default()
         .enable_macos_default_menu(false)
         .manage(AppState::default())
+        .manage(mcp::PendingRequests::default())
         .plugin(tauri_plugin_log::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::default().build())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             let paths = document_paths_from_args(&args, &cwd);
@@ -65,10 +64,17 @@ pub fn run() {
                 windows::configure_editor_webview(app.handle(), &window);
             }
             #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-            updates::install_startup_update_check(app.handle());
+            if app.config().plugins.0.contains_key("updater") {
+                app.handle()
+                    .plugin(tauri_plugin_updater::Builder::new().build())?;
+                updates::install_startup_update_check(app.handle());
+            }
+            mcp::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            mcp::register_mcp_editor,
+            mcp::complete_mcp_request,
             create_document,
             create_editor_window,
             close_document,
@@ -89,6 +95,7 @@ pub fn run() {
             prepare_staged_hwp_pdf_export,
             prepare_staged_hwp_save,
             commit_staged_hwp_save,
+            save_mcp_document,
             check_external_modification,
             take_pending_open_paths,
             reveal_in_folder,
@@ -106,12 +113,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("failed to build HOP desktop app");
 
-    app.run(|_app, _event| {
+    app.run(|app, event| {
+        if let RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } = &event
+        {
+            mcp::window_closed(app, label);
+        }
         #[cfg(target_os = "macos")]
         {
-            let app = _app;
-            let event = _event;
-
             if let RunEvent::Opened { urls } = &event {
                 let paths = urls
                     .iter()

@@ -1,9 +1,11 @@
 import { WasmBridge } from '@/upstream/core';
 import type { DocumentInfo } from '@/upstream/core';
 import { remove, stat } from '@tauri-apps/plugin-fs';
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { finiteFileSize, readFileInChunks, writeFileInChunks } from './chunked-fs';
 import { loadDocumentForOpen } from './document-open';
+import { McpSaveError, mcpSaveData, mcpSaveFormat, nativeSaveError } from './mcp-save';
 import { t } from '../hop-i18n';
 
 type DocumentFormat = 'hwp' | 'hwpx';
@@ -98,11 +100,21 @@ export interface DesktopBridgeApi {
 
 export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
   private docId: string | null = null;
+  private trackedGeneration: number | null = null;
   private sourcePath: string | null = null;
   private sourceFormat: DocumentFormat = 'hwp';
   private revision = 0;
   private dirty = false;
   private documentOperationPending = false;
+
+  get currentDocumentId(): string | null {
+    // A replacement in WASM must never inherit the previous native session's ID.
+    return this.trackedGeneration === this.documentGeneration ? this.docId : null;
+  }
+
+  get isDocumentOperationPending(): boolean {
+    return this.documentOperationPending;
+  }
 
   async openDocumentFromDialog(): Promise<DesktopLoadPayload | null> {
     return this.withDocumentOperation(async () => {
@@ -158,6 +170,42 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     return this.withDocumentOperation(() => this.createDocument());
   }
 
+  async importDocumentBytes(
+    bytes: Uint8Array, format: DocumentFormat, initialize: (payload: DesktopLoadPayload) => Promise<void>,
+  ): Promise<string> {
+    return this.withDocumentOperation(async () => {
+      if (this.docId || this.pageCount || this.dirty) throw new Error('Document already open');
+      // In development upstream loadDocument fetches external image basenames
+      // from /samples/. Reject those inputs before publishing a live handle.
+      if (import.meta.env.DEV) {
+        const { HwpDocument } = await import('@wasm/rhwp.js');
+        const candidate = new HwpDocument(bytes);
+        try {
+          if (JSON.parse(candidate.getExternalImageBasenames()).length) throw new Error('External images');
+        } finally {
+          candidate.free();
+        }
+      }
+      const result = await this.invoke<NativeOpenResult>('create_document');
+      try {
+        // Never use the interactive password/open flow or record a source path.
+        const docInfo = super.loadDocument(bytes, result.fileName);
+        if (super.getSourceFormat() !== format) throw new Error('Unexpected document format');
+        this.applyNativeOpenResult({ ...result, sourcePath: null }, format);
+        await initialize({
+          docInfo,
+          message: t('ui.sbMessage.filePages', { p1: result.fileName, p2: docInfo.pageCount }),
+        });
+        return result.docId;
+      } catch {
+        super.releaseDocument();
+        if (this.docId) await this.releaseCurrentNativeDocument();
+        else await this.closeNativeDocument(result.docId);
+        throw new Error('Could not import document');
+      }
+    });
+  }
+
   private async createDocument(): Promise<DesktopLoadPayload | null> {
     if (!(await this.confirmReadyForDocumentReplacement())) return null;
 
@@ -187,6 +235,29 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
 
   async saveDocumentFromCommand(): Promise<DesktopSaveResult | null> {
     return this.withDocumentOperation(() => this.saveDocument());
+  }
+
+  async saveDocumentFromMcp(targetPath: string | null): Promise<DesktopSaveResult> {
+    return this.withDocumentOperation(async () => {
+      const docId = this.currentDocumentId;
+      if (!docId) throw new McpSaveError('No open document.');
+      if (this.requiresPasswordForSave) throw new McpSaveError('Cannot save encrypted documents via MCP.');
+      const format = mcpSaveFormat(targetPath ?? this.sourcePath);
+      if (targetPath === null && format !== this.sourceFormat) {
+        throw new McpSaveError('Tracked file format mismatch. Use hop_save_as.');
+      }
+      const data = mcpSaveData(this, format);
+      const result = await this.invoke<DesktopSaveResult>('save_mcp_document', {
+        docId, expectedRevision: this.revision, targetPath, data,
+      }).catch((error: unknown) => { throw nativeSaveError(error); });
+      if (this.currentDocumentId !== docId) throw new McpSaveError('Document changed during save.');
+      if (result.docId !== docId || result.format !== format || !result.sourcePath) {
+        throw new McpSaveError('Unexpected save result.');
+      }
+      this.applyNativeSaveResult(result);
+      await this.noteFinderRecentDocument(result.sourcePath);
+      return result;
+    });
   }
 
   private async saveDocument(): Promise<DesktopSaveResult | null> {
@@ -313,7 +384,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
 
   // A password or native dialog can stay open while Finder/menu events arrive.
   // Keep each document transaction exclusive; internal safety saves share its lock.
-  private async withDocumentOperation<T>(operation: () => Promise<T>): Promise<T> {
+  async withDocumentOperation<T>(operation: () => Promise<T>): Promise<T> {
     if (this.documentOperationPending) {
       throw new Error(t('hop.save.busy'));
     }
@@ -326,7 +397,6 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
   }
 
   private async invoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-    const { invoke } = await import('@tauri-apps/api/core');
     return invoke<T>(command, args);
   }
 
@@ -345,8 +415,8 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
   }
 
   private async noteFinderRecentDocument(path: string): Promise<void> {
-    await this.invoke<void>('note_finder_recent_document', { path }).catch((error: unknown) => {
-      console.warn('[TauriBridge] Finder recent document update failed:', error);
+    await this.invoke<void>('note_finder_recent_document', { path }).catch(() => {
+      console.warn('[TauriBridge] Finder recent document update failed');
     });
   }
 
@@ -559,6 +629,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
 
   private applyNativeOpenResult(result: NativeOpenResult, sourceFormat = result.format): void {
     this.docId = result.docId;
+    this.trackedGeneration = this.documentGeneration;
     this.sourcePath = result.sourcePath ?? null;
     this.sourceFormat = sourceFormat;
     this.revision = result.revision;
