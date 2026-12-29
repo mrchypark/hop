@@ -17,7 +17,11 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+base64 = "0.22"
 hop-rhwp-adapter = { path = "../rhwp-adapter" }
+rmcp = { version = "3.17.1", default-features = false, features = ["transport-streamable-http-server"] }
+tokio = { version = "1", features = ["sync", "time", "net", "rt"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-fs = "2.5"
@@ -32,6 +36,10 @@ uuid = { version = "1", features = ["v4", "serde"] }
 tempfile = "3"
 open = { version = "5", features = ["shellexecute-on-windows"] }
 usvg = "0.45"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }
+tower = { version = "0.5", features = ["util"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "2"

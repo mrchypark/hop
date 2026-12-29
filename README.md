@@ -21,6 +21,7 @@ HOP는 HWP/HWPX 문서를 보고 편집할 수 있는 오픈소스 macOS, Window
 * 여러 창에서 문서 열기
 * macOS Finder의 Quick Look 미리보기·썸네일
 * 글꼴·글자색 팔레트, 최근 사용한 색, 여러 쪽 모아 보기
+* [로컬 MCP로 열린 문서 편집·저장하기(HOP)와 파일 처리하기(rhwp)](docs/architecture/LOCAL_MCP.md) (기본값: 꺼짐)
 
 ## 다운로드
 

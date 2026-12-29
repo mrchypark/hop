@@ -27,10 +27,12 @@ import { confirmSaveBeforeReplacingDocument } from '@/upstream/commands';
 import { enhanceCustomSelects } from '@/ui/custom-select';
 import { UpdateNotice, type UpdateNoticeActions } from '@/ui/update-notice';
 import { HomeScreen } from '@/ui/home-screen';
-import type { DesktopBridgeApi } from '@/core/tauri-bridge';
+import { TauriBridge, type DesktopBridgeApi } from '@/core/tauri-bridge';
 import { createCommandRuntime } from './host/command-runtime';
 import { createRendererSession } from './host/renderer-session';
 import { installImagePaste } from './host/image-paste';
+import { installMcpListener } from './host/mcp-request';
+import { createMcpEditor } from './host/mcp-editor';
 
 const wasm = createBridge();
 const eventBus = new EventBus();
@@ -61,6 +63,7 @@ let inputHandler: InputHandler | null = null;
 let toolbar: Toolbar | null = null;
 let ruler: Ruler | null = null;
 let homeScreen: HomeScreen | null = null;
+let initializedGeneration: number | null = null;
 
 // 상태 바 요소
 const sbMessage = () => document.getElementById('sb-message')!;
@@ -211,6 +214,21 @@ async function initialize(): Promise<void> {
     setupZoomControls();
     setupEventListeners();
     setupGlobalShortcuts();
+    if (wasm instanceof TauriBridge) {
+      const view = canvasView;
+      let composing = false;
+      document.addEventListener('compositionstart', () => { composing = true; }, true);
+      document.addEventListener('compositionend', () => { composing = false; }, true);
+      void installMcpListener(createMcpEditor({
+        wasm, input: inputHandler, documentState, eventBus, createNewDocument,
+        initializeImport: ({ docInfo, message }) => initializeDocument(docInfo, message, true),
+        render: () => view.refreshDocumentAgentMutation(),
+        isHome: () => container.classList.contains('home-visible'),
+        isBusy: () => composing || documentReplacementPending
+          || (wasm.pageCount > 0 && initializedGeneration !== wasm.documentGeneration)
+          || !!document.querySelector('.modal-overlay, dialog[open]'),
+      })).catch(() => console.warn('[main] editor request listener unavailable'));
+    }
     const updateNotice = tauriRuntime
       ? new UpdateNotice(updateNoticeActions(wasm))
       : null;
@@ -520,8 +538,11 @@ function setupEventListeners(): void {
 async function initializeDocument(
   docInfo: DocumentInfo,
   displayName: string,
+  importing = false,
 ): Promise<void> {
   const msg = sbMessage();
+  const generation = wasm.documentGeneration;
+  initializedGeneration = null;
   try {
     eventBus.emit('document-swapped');
     canvasView?.prepareDocumentLoad();
@@ -550,8 +571,17 @@ async function initializeDocument(
     toolbar?.initStyleDropdown();
     inputHandler?.activateWithCaretPosition();
 
-    documentState.markClean('document-initialized');
+    if (!importing) documentState.markClean('document-initialized');
+    initializedGeneration = generation;
   } catch (error) {
+    if (importing) {
+      inputHandler?.deactivate();
+      toolbar?.setEnabled(false);
+      canvasView?.prepareDocumentLoad();
+      void homeScreen?.refresh(false);
+      msg.textContent = t('hop.status.chooseFile');
+      throw new Error('Import initialization failed');
+    }
     console.error('[initDoc] 오류:', error);
     if (window.innerWidth < 768) alert(t('hop.status.initError', { error: String(error) }));
   }
@@ -595,18 +625,19 @@ async function loadFile(file: File, options: { skipUnsavedGuard?: boolean } = {}
   }
 }
 
-async function createNewDocument(): Promise<void> {
-  if (documentReplacementPending) return;
+async function createNewDocument(): Promise<string | null> {
+  if (documentReplacementPending) return null;
   documentReplacementPending = true;
   const msg = sbMessage();
   try {
     msg.textContent = t('hop.status.creatingDocument');
     const payload = await createDesktopDocument(wasm);
     if (payload) {
+      const documentId = wasm instanceof TauriBridge ? wasm.currentDocumentId : null;
       await initializeDocument(payload.docInfo, payload.message);
-      return;
+      return documentId;
     }
-    if (isTauriRuntime() || !await canReplaceCurrentDocument()) return;
+    if (isTauriRuntime() || !await canReplaceCurrentDocument()) return null;
 
     const docInfo = wasm.createNewDocument();
     await initializeDocument(docInfo, t('ui.sbMessage.newDocPages', { p1: docInfo.pageCount }));
@@ -616,6 +647,7 @@ async function createNewDocument(): Promise<void> {
   } finally {
     documentReplacementPending = false;
   }
+  return null;
 }
 
 // 커맨드에서 새 문서 생성 호출

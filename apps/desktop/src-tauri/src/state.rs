@@ -1,5 +1,5 @@
 use crate::pending_open::PendingOpenPaths;
-use hop_rhwp_adapter::{split_paragraph_for_editing, DocumentCore};
+use hop_rhwp_adapter::{repair_export_lines, split_paragraph_for_editing, DocumentCore};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -9,6 +9,8 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 use tempfile::NamedTempFile;
 use uuid::Uuid;
+
+mod mcp_save;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -206,11 +208,17 @@ impl DocumentSessionManager {
         let bytes = std::fs::read(&staged_path).map_err(|e| {
             crate::ui_text::text_with("save.stagingReadFailed", &[&staged_path.display(), &e])
         })?;
+        // Validate, commit and fingerprint the same output, never the open editor's IR.
+        let bytes = repair_export_lines(&bytes, "hwp", None)?.unwrap_or(bytes);
         let core = editable_core_from_bytes(
             &bytes,
             crate::ui_text::text("save.verifyFailed"),
             crate::ui_text::text("save.convertFailed"),
         )?;
+        // Another application may have written the source during repair and verification.
+        if !allow_external_overwrite {
+            session.check_external_modification_for_path(&target_path)?;
+        }
         session.finish_hwp_save(target_path, &bytes, Some(core))?;
         let _ = std::fs::remove_file(&staged_path);
         Ok(session.save_result())
@@ -570,17 +578,21 @@ impl DocumentSession {
         core_override: Option<DocumentCore>,
     ) -> Result<(), String> {
         atomic_write(&target_path, bytes)?;
+        self.source_path = Some(target_path);
+        self.source_format = DocumentFormat::Hwp;
+        self.refresh_source_fingerprint_from_bytes(bytes)?;
+        self.accept_saved_core(core_override);
+        Ok(())
+    }
+
+    fn accept_saved_core(&mut self, core_override: Option<DocumentCore>) {
         if let Some(core) = core_override {
             self.page_count = core.page_count();
             self.core = Some(core);
         }
-        self.source_path = Some(target_path);
-        self.source_format = DocumentFormat::Hwp;
-        self.refresh_source_fingerprint_from_bytes(bytes)?;
         self.revision += 1;
         self.dirty = false;
         self.page_svg_cache.clear();
-        Ok(())
     }
 
     fn save_result(&self) -> SaveResult {
@@ -618,6 +630,14 @@ impl DocumentFormat {
 }
 
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = stage_atomic_write(path, bytes)?;
+    tmp.persist(path).map_err(|e| {
+        crate::ui_text::text_with("file.replaceFailed", &[&path.display(), &e.error])
+    })?;
+    Ok(())
+}
+
+fn stage_atomic_write(path: &Path, bytes: &[u8]) -> Result<NamedTempFile, String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -629,10 +649,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     tmp.as_file()
         .sync_all()
         .map_err(|e| crate::ui_text::text_with("tmp.flushFailed", &[&e]))?;
-    tmp.persist(path).map_err(|e| {
-        crate::ui_text::text_with("file.replaceFailed", &[&path.display(), &e.error])
-    })?;
-    Ok(())
+    Ok(tmp)
 }
 
 fn file_fingerprint(path: &Path) -> std::io::Result<FileFingerprint> {
@@ -1006,6 +1023,103 @@ mod tests {
             opened.revision + 1
         );
         assert!(!manager.session(&opened.doc_id).unwrap().dirty);
+    }
+
+    #[test]
+    fn staged_save_repairs_the_export_before_updating_the_session() {
+        let mut manager = DocumentSessionManager::default();
+        let opened = manager.create_document().unwrap();
+        let id = &opened.doc_id;
+        let mut editor = DocumentCore::new_empty();
+        editor.create_blank_document_native().unwrap();
+        editor.insert_text_native(0, 0, 0, "제목").unwrap();
+        split_paragraph_for_editing(&mut editor, 0, 0, 2).unwrap();
+        editor.insert_text_native(0, 1, 0, "본문").unwrap();
+        editor.add_bookmark_native(0, 1, 0, "시작").unwrap();
+        let bytes = editor.export_hwp_native().unwrap();
+        let before = DocumentCore::from_bytes(&bytes).unwrap();
+        assert_eq!(before.validation_report().len(), 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("stage.tmp");
+        let target = dir.path().join("saved.hwp");
+        std::fs::write(&staged, bytes).unwrap();
+        manager.mark_document_dirty(id).unwrap();
+        let result = manager
+            .commit_staged_hwp_save(id, staged, target.clone(), Some(opened.revision), false)
+            .unwrap();
+
+        let saved = std::fs::read(&target).unwrap();
+        let reopened = DocumentCore::from_bytes(&saved).unwrap();
+        let session = manager.session(id).unwrap();
+        for core in [&reopened, session.core.as_ref().unwrap()] {
+            assert!(core.validation_report().is_empty());
+            assert_eq!(core.document().sections[0].paragraphs[1].text, "본문");
+            assert_eq!(
+                core.get_bookmarks_native().unwrap(),
+                before.get_bookmarks_native().unwrap()
+            );
+        }
+        assert!(!result.dirty);
+        assert_eq!(
+            session.source_fingerprint,
+            Some(file_fingerprint(&target).unwrap())
+        );
+    }
+
+    #[test]
+    fn staged_save_respects_external_changes_unless_overwrite_was_confirmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("stage.tmp");
+        let target = dir.path().join("saved.hwp");
+        let mut editor = DocumentCore::new_empty();
+        editor.create_blank_document_native().unwrap();
+        let bytes = editor.export_hwp_native().unwrap();
+        std::fs::write(&target, &bytes).unwrap();
+        let mut manager = DocumentSessionManager::default();
+        let opened = manager
+            .open_document_tracking(target.clone(), None)
+            .unwrap();
+        let id = &opened.doc_id;
+        manager.mark_document_dirty(id).unwrap();
+        std::fs::write(&staged, &bytes).unwrap();
+        std::fs::write(&target, b"external edit").unwrap();
+        let error = manager
+            .commit_staged_hwp_save(
+                id,
+                staged.clone(),
+                target.clone(),
+                Some(opened.revision),
+                false,
+            )
+            .unwrap_err();
+        assert!(error.starts_with("EXTERNAL_MODIFICATION: "));
+        assert_eq!(std::fs::read(&target).unwrap(), b"external edit");
+        assert!(manager.session(id).unwrap().dirty);
+        manager
+            .commit_staged_hwp_save(id, staged, target.clone(), Some(opened.revision), true)
+            .unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), bytes);
+    }
+
+    #[test]
+    fn invalid_staged_save_leaves_target_and_dirty_session_untouched() {
+        let mut manager = DocumentSessionManager::default();
+        let opened = manager.create_document().unwrap();
+        let id = &opened.doc_id;
+        manager.mark_document_dirty(id).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("stage.tmp");
+        let target = dir.path().join("saved.hwp");
+        std::fs::write(&target, b"original").unwrap();
+        std::fs::write(&staged, b"invalid").unwrap();
+        assert!(manager
+            .commit_staged_hwp_save(id, staged, target.clone(), Some(opened.revision), true)
+            .is_err());
+        assert_eq!(std::fs::read(target).unwrap(), b"original");
+        let session = manager.session(id).unwrap();
+        assert_eq!(session.revision, opened.revision);
+        assert!(session.dirty);
     }
 
     #[test]
