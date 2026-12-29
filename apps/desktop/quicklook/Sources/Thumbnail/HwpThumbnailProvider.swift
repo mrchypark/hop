@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 
 final class HwpThumbnailProvider: QLThumbnailProvider {
     private static let logger = Logger(
-        subsystem: Bundle.main.bundleIdentifier ?? "net.golbin.hop.quicklook.thumbnail",
+        subsystem: Bundle.main.bundleIdentifier ?? "com.github.mrchypark.hop.quicklook.thumbnail",
         category: "ThumbnailProvider"
     )
 

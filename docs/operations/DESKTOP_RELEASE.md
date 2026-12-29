@@ -1,21 +1,32 @@
 # HOP 데스크톱 릴리스
 
-배포는 `.github/workflows/hop-desktop.yml`의 수동 `HOP Desktop Release`로 수행한다.
-태그 push와 PR은 빌드를 자동 실행하지 않는다. 빌드는 고정 태그에서 수행하며,
-macOS 서명·공증, updater 서명과 asset 검증을 마친 draft를 안정 채널에 공개한다.
+## 포크 배포 분리 — Problem 1-Pager
 
-## 순서
+**배경과 목표.** 원본 0.5.6은 `golbin/hop`의 업데이트 채널을 사용하며, 서명 배포에 필요한 Apple·updater 키는 포크에 없다. 0.6.0부터 `mrchypark/hop`은 앱 식별자를 분리하고 원본 자동 업데이트 없이 수동 설치본을 배포한다.
 
-1. 전체 변경을 리뷰하고 완료한 작업 문서를 정리한다. 관련 PR의 cherry-pick 출처를 보존한다.
-2. 아래 버전 소스를 같은 `MAJOR.MINOR.PATCH`로 맞추고 릴리스 노트를 준비한다.
-3. 원격 main 변경을 확인한 뒤 작업 브랜치를 main에 머지한다. 강제 push는 사용하지 않는다.
-4. **머지된 main**에서 필수 검증을 수행한다. 통과 전에 태그·배포 빌드를 시작하지 않는다.
-5. 검증한 main을 push하고 `vMAJOR.MINOR.PATCH` 태그를 생성·push한다. 기존 태그는 이동하지 않는다.
-6. 해당 태그의 GitHub draft release를 만들고 릴리스 노트를 넣는다.
-7. workflow를 실행해 지원 플랫폼을 빌드하고 draft에 산출물을 올린다.
-8. 다운로드한 산출물·설치·updater를 검증한 다음 정식 릴리스를 publish한다.
+**범위와 구현.** 버전 계약과 설치 파일 이름은 유지한다. 검증한 고정 태그에서 설치 파일만 빌드하고 포크에 직접 공개한다. 원본의 서명 절차, 보안 정책, 외부 엔진은 바꾸지 않으며 새 키를 만들지 않는다.
 
-버전 소스:
+**검증과 복구.** pnpm 테스트·빌드와 CI 결과, 배포 파일의 SHA-256을 확인한다. 공개 전 문제가 있으면 배포를 중단하고 포크 패키징 변경을 되돌린다. 이미 만든 태그는 옮기지 않는다.
+
+## 포크 릴리스 절차 — mrchypark/hop
+
+**배포 대상은 [mrchypark/hop Releases](https://github.com/mrchypark/hop/releases)뿐이다.** PR과 main push는 CI를 실행하지만 태그를 push해도 설치 파일은 자동으로 빌드되지 않는다.
+
+1. 아래 버전을 맞추고 포크의 `main`을 대상으로 PR을 연다. 리뷰와 CI를 통과해 머지한 뒤 `main`의 CI와 필수 검증을 확인한다. 검증한 커밋에 새 태그(예: `v0.6.0`)를 붙여 포크에만 push한다.
+2. 포크 Actions에서 `HOP Desktop Release`를 수동 실행한다. `build_ref`는 해당 태그로 고정하고 배포할 플랫폼을 각각 선택한다. **`run_tests=true`, `create_release=false`, `notarize_macos=false`** 로 설정하고 `release_tag`는 비운다. 이 모드는 Actions 산출물만 만들며 릴리스를 생성하지 않는다.
+3. 선택한 작업이 모두 성공하면 같은 실행의 `hop-desktop-<플랫폼>-bundle`을 내려받는다. 설치 파일만 아래 고정 이름으로 정리하고 `SHA256SUMS.txt`를 만든다. updater용 `latest.json`, 서명 파일, 업데이트 번들은 올리지 않는다.
+4. 포크에서 같은 태그로 릴리스 초안을 만들고 설치 파일과 체크섬을 첨부한다. **macOS Developer ID 미서명·미공증, Windows 미서명, 수동 업데이트**를 명시한다. 초안에서 다시 받은 파일의 SHA-256과 설치·실행 결과를 확인하고 검증한 플랫폼을 기록한 뒤 수동으로 공개한다.
+
+설치 파일만 모은 폴더에서 첫 명령을 실행한다. 두 번째 명령은 초안 첨부 파일을 새로 내려받은 폴더에서 실행한다.
+
+```sh
+shasum -a 256 HOP-* > SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS.txt
+```
+
+## 공통 버전과 설치 파일 이름
+
+버전 소스는 같은 `MAJOR.MINOR.PATCH`로 맞춘다.
 
 - 루트 `package.json`, `apps/desktop/package.json`
 - `apps/desktop/src-tauri/tauri.conf.json`
@@ -24,6 +35,13 @@ macOS 서명·공증, updater 서명과 asset 검증을 마친 draft를 안정 �
 
 `pnpm run test:upstream`의 버전 계약이 정합성을 확인한다.
 Quick Look `CFBundleVersion`은 별도의 bundle build number다.
+
+| 플랫폼 | 고정 asset 이름 |
+| --- | --- |
+| macOS arm64 / x64 | `HOP-macos-arm64.dmg` / `HOP-macos-x64.dmg` |
+| Windows x64 | `HOP-windows-x64.msi` |
+| Linux x64 | `HOP-linux-x64.deb`, `HOP-linux-x64.rpm`, `HOP-linux-x64.AppImage` |
+| Linux arm64 | `HOP-linux-arm64.deb` |
 
 ## 머지 후 필수 검증
 
@@ -51,7 +69,13 @@ pnpm --filter hop-desktop tauri build --debug --bundles app
 닫기 전 연속 색 변경도 확인한다. 실제 수행한 OS·경로를
 기록하고, 자동 테스트나 다른 OS의 성공을 실물 인쇄·IME·문서 호환성 검증으로 대체하지 않는다.
 
-## Workflow 입력과 플랫폼
+## 원본 전용: 서명 배포와 자동 업데이트
+
+이하 절차는 **원본 `golbin/hop` 전용**이다. 포크에서는 사용하지 않는다.
+원본은 검증한 main의 고정 태그로 GitHub draft release를 만들고 릴리스 노트를 넣는다.
+수동 `HOP Desktop Release`로 산출물을 올린 뒤 서명·공증, 설치와 updater를 검증하고 공개한다.
+
+### Workflow 입력과 플랫폼
 
 | 입력 | 정식 릴리스 설정 |
 | --- | --- |
@@ -79,16 +103,7 @@ Node 24, Corepack/pnpm과 frozen lockfile을 사용하며 upstream submodule도 
 Linux는 ELF의 최대 GLIBC 요구가 2.35를 넘으면 실패한다. x64 AppImage는 extract smoke도 수행한다.
 Linux arm64의 배포 범위는 Debian/Ubuntu 계열 deb다.
 
-## 배포 파일과 updater
-
-README의 `/releases/latest/download/` 링크 때문에 다음 이름은 유지한다.
-
-| 플랫폼 | 고정 asset 이름 |
-| --- | --- |
-| macOS arm64 / x64 | `HOP-macos-arm64.dmg` / `HOP-macos-x64.dmg` |
-| Windows x64 | `HOP-windows-x64.msi` |
-| Linux x64 | `HOP-linux-x64.deb`, `HOP-linux-x64.rpm`, `HOP-linux-x64.AppImage` |
-| Linux arm64 | `HOP-linux-arm64.deb` |
+### 배포 파일과 updater
 
 생성된 경우 Windows exe도 올린다. updater bundle과 sig, `latest.json`, `SHA256SUMS.txt`도 포함한다.
 workflow는 기존 draft의 릴리스 노트를 유지하고 산출물만 갱신한다.
@@ -124,7 +139,7 @@ AppImage를 updater로 deb에 전환하는 흐름은 보장하지 않는다. dra
 앱은 release 빌드에서만 자동 업데이트를 확인하고, dirty native session이 없을 때만 재시작한다.
 publish 후 public latest endpoint가 검증한 manifest와 일치하는지도 확인한다.
 
-## 서명 자격증명
+### 서명 자격증명
 
 비밀 값은 repository/environment secret에만 저장하고 로그·문서·dotenv에 넣지 않는다.
 Apple/Tauri/Windows 값은 필요한 build step에만 전달한다.
@@ -146,7 +161,7 @@ Windows는 현재 Authenticode signCommand가 없어 unsigned다. Azure credenti
 서명되는 것은 아니다. 추후 서명을 도입할 때 `bundle.windows.signCommand`와 provider 설정을 함께
 구현·검증한다. 현재 배포 안내는 README의 Windows 설치 유의사항을 따른다.
 
-## 실패와 복구
+### 실패와 복구
 
 실패한 draft는 공개하지 않는다. 태그 전 실패는 수정·재검증 후 진행한다. 태그를 push한 뒤
 source 수정이 필요하면 새 버전으로 진행하며 기존 태그를 이동하거나 history를 재작성하지 않는다.

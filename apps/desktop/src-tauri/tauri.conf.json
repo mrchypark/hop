@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "HOP",
-  "version": "0.5.6",
-  "identifier": "net.golbin.hop",
+  "version": "0.6.0",
+  "identifier": "com.github.mrchypark.hop",
   "build": {
     "beforeDevCommand": "cd ../.. && pnpm --filter @golbin/hop-studio-host dev",
     "beforeBuildCommand": "cd ../.. && pnpm run build:before-tauri",
@@ -29,7 +29,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "publisher": "golbin.net",
+    "publisher": "mrchypark",
     "shortDescription": "Open desktop editor for HWP and HWPX documents",
     "longDescription": "HOP is Open HWP. HOP opens, edits, saves, and exports HWP/HWPX documents.",
     "category": "Productivity",
@@ -55,12 +55,12 @@
         "role": "Editor",
         "rank": "Owner",
         "contentTypes": [
-          "net.golbin.hop.hwp",
+          "com.github.mrchypark.hop.hwp",
           "com.hancom.hwp",
           "com.haansoft.hancomofficeviewer.mac.hwp"
         ],
         "exportedType": {
-          "identifier": "net.golbin.hop.hwp",
+          "identifier": "com.github.mrchypark.hop.hwp",
           "conformsTo": ["public.data"]
         }
       },
@@ -72,17 +72,18 @@
         "role": "Editor",
         "rank": "Owner",
         "contentTypes": [
-          "net.golbin.hop.hwpx",
+          "com.github.mrchypark.hop.hwpx",
           "com.hancom.hwpx",
           "com.haansoft.hancomofficeviewer.mac.hwpx"
         ],
         "exportedType": {
-          "identifier": "net.golbin.hop.hwpx",
+          "identifier": "com.github.mrchypark.hop.hwpx",
           "conformsTo": ["public.data", "public.zip-archive"]
         }
       }
     ],
     "macOS": {
+      "bundleVersion": "600",
       "minimumSystemVersion": "12.0",
       "files": {
         "Frameworks/libhop_quicklook_ffi.dylib": "target/quicklook/Frameworks/libhop_quicklook_ffi.dylib",
@@ -92,18 +93,8 @@
     },
     "windows": {
       "wix": {
+        "upgradeCode": "CF25D8A2-A226-4A6C-AB43-EF291A004102",
         "template": "windows/main.wxs"
-      }
-    }
-  },
-  "plugins": {
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZGQzA1Qzc3QkQ0ODhFM0YKUldRL2praTlkMXpBL3pTcUFUczdzWFBFSjV3QnBPczhJTy8zMG5OcVhYNi9sbDJtRS9JY2wxN00K",
-      "endpoints": [
-        "https://github.com/golbin/hop/releases/latest/download/latest.json"
-      ],
-      "windows": {
-        "installMode": "passive"
       }
     }
   }
