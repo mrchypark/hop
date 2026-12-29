@@ -6,7 +6,8 @@ import type { FontEntry } from './font-catalog';
 export { REGISTERED_FONTS } from './font-catalog';
 export type { CanvasKitBundledFontSource } from '@/upstream/core';
 
-const CRITICAL_FONTS = new Set(['함초롬바탕', '함초롬돋움']);
+// Equations may be inserted into a document whose initial font list is empty.
+const CRITICAL_FONTS = new Set(['함초롬바탕', '함초롬돋움', 'Latin Modern Math', 'HyhwpEQ', 'HancomEQN']);
 const OS_FONT_CANDIDATES = [
   '맑은 고딕', 'Malgun Gothic', '바탕', 'Batang', '돋움', 'Dotum',
   '굴림', 'Gulim', '굴림체', 'GulimChe', '바탕체', 'BatangChe', '궁서', 'Gungsuh',

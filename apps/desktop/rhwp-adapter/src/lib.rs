@@ -3,6 +3,11 @@
 //! Keep direct `rhwp` imports and feature forwarding in this crate. Product crates
 //! depend on this adapter so an upstream package/module move has one repair point.
 
+mod export_lines;
+mod hwp_lines;
+mod hwpx_lines;
+
+pub use export_lines::repair_export_lines;
 #[cfg(feature = "native-skia")]
 pub use rhwp::document_core::queries::rendering::PngExportOptions;
 pub use rhwp::parser::extract_thumbnail_only;
