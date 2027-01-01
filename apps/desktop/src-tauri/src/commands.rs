@@ -143,7 +143,8 @@ pub fn commit_staged_hwp_save(
 
 #[tauri::command]
 pub async fn save_mcp_document(
-    app: AppHandle,
+    window: WebviewWindow,
+    request_id: Uuid,
     doc_id: String,
     expected_revision: u64,
     target_path: Option<String>,
@@ -151,15 +152,19 @@ pub async fn save_mcp_document(
 ) -> Result<SaveResult, String> {
     use tauri::Manager;
 
-    if std::env::var("HOP_MCP").as_deref() != Ok("1") {
-        return Err("MCP is disabled.".into());
-    }
+    let app = window.app_handle().clone();
+    let label = window.label().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
+        if !crate::mcp::settings::running(&app) {
+            return Err("MCP is disabled.".into());
+        }
+        let pending = app.state::<crate::mcp::PendingRequests>();
         let result = app.state::<AppState>().save_mcp_document(
             &doc_id,
             expected_revision,
             target_path,
             &data,
+            || pending.is_active(&label, request_id),
         )?;
         if let Some(path) = result.source_path.as_deref() {
             let _ = recent_documents::record_document(&app, Path::new(path));

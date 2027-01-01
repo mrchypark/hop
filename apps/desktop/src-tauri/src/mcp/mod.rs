@@ -1,5 +1,6 @@
 mod bridge;
 mod server;
+pub(crate) mod settings;
 
 pub(crate) use bridge::PendingRequests;
 use serde_json::Value;
@@ -11,7 +12,7 @@ const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
 const TOO_LARGE: &str = "Editor response exceeds 16 MiB.";
 
 pub(crate) fn start(app: &AppHandle) {
-    server::start(app);
+    settings::start(app);
 }
 
 pub(crate) fn window_closed(app: &AppHandle, label: &str) {
@@ -25,12 +26,16 @@ pub(crate) fn register_mcp_editor(
     window: WebviewWindow,
     channel: Channel<Value>,
 ) -> Result<(), String> {
-    if std::env::var("HOP_MCP").as_deref() != Ok("1") {
-        return Ok(());
-    }
     window
         .state::<PendingRequests>()
         .connect(window.label(), channel)
+}
+
+#[tauri::command]
+pub(crate) fn is_mcp_request_active(window: WebviewWindow, request_id: Uuid) -> bool {
+    window
+        .state::<PendingRequests>()
+        .is_active(window.label(), request_id)
 }
 
 #[tauri::command]

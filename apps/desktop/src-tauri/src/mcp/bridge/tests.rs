@@ -204,6 +204,9 @@ async fn only_the_addressed_window_can_reply_and_only_once() {
     let request = pending.register("main", REQUEST_TIMEOUT).unwrap();
     let id = request.id;
     let response = json!({"documentId": "doc"});
+    assert!(pending.is_active("main", id));
+    assert!(!pending.is_active("other", id));
+    assert!(!pending.is_active("main", Uuid::new_v4()));
     assert!(pending
         .complete("other", id, Some(response.clone()), None)
         .is_err());
@@ -216,6 +219,7 @@ async fn only_the_addressed_window_can_reply_and_only_once() {
     assert!(pending
         .complete("main", id, None, Some("late".into()))
         .is_err());
+    assert!(!pending.is_active("main", id));
     assert_eq!(request.wait().await, Ok(response));
 }
 
@@ -241,6 +245,7 @@ async fn closing_a_window_cancels_only_its_own_requests() {
 async fn expired_requests_do_not_accept_late_replies_or_leak_slots() {
     let pending = ready_editor();
     let request = pending.register("main", Duration::ZERO).unwrap();
+    assert!(!pending.is_active("main", request.id));
     let id = request.id;
     assert!(pending.complete("main", id, Some(json!({})), None).is_err());
     assert_eq!(request.wait().await, Err(EXPIRED.into()));

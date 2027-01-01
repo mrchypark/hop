@@ -13,8 +13,8 @@ vi.mock('@/upstream/ui', () => ({}));
 
 const { readFileSync } = await vi.importActual<{ readFileSync: (path: URL) => Uint8Array }>('node:fs');
 const documentId = 'session';
-const save = { tool: 'hop_save', documentId } as const;
-const saveAs = { tool: 'hop_save_as', documentId, path: '/private/report.hwpx' } as const;
+const save = { tool: 'hop_save', documentId, requestId: 'save-id' } as const;
+const saveAs = { tool: 'hop_save_as', documentId, requestId: 'save-as-id', path: '/private/report.hwpx' } as const;
 const result = {
   docId: documentId, sourcePath: saveAs.path, format: 'hwpx', revision: 2, dirty: false,
   warnings: ['private warning'],
@@ -69,6 +69,9 @@ describe('MCP live save', () => {
     const h = await setup();
     const metadata = { documentId, pageCount: 1, sectionCount: 1, dirty: false, canUndo: true, canRedo: false, format: 'hwpx' };
     await expect(h.execute(saveAs)).resolves.toEqual(metadata);
+    expect(invoke).toHaveBeenCalledWith('save_mcp_document', expect.objectContaining({
+      requestId: saveAs.requestId, docId: documentId, expectedRevision: 1, targetPath: saveAs.path,
+    }));
     expect(document.title).toBe('report.hwpx - HOP');
     expect(h.saved).toHaveBeenCalledExactlyOnceWith(result);
     h.eventBus.emit('document-mutated');
@@ -76,8 +79,21 @@ describe('MCP live save', () => {
     await expect(h.execute(save)).resolves.toEqual(metadata);
     expect(h.saved).toHaveBeenCalledTimes(2);
     expect(invoke).toHaveBeenCalledWith('save_mcp_document', expect.objectContaining({
-      docId: documentId, expectedRevision: 2, targetPath: null,
+      requestId: save.requestId, docId: documentId, expectedRevision: 2, targetPath: null,
     }));
+  });
+
+  it.each([
+    ['MCP is disabled.', 'MCP is disabled.'],
+    ['Unknown or expired editor request.', 'Could not save document.'],
+  ])('keeps the document dirty on a rejected native commit: %s', async (reason, message) => {
+    const h = await setup();
+    h.commit.mockRejectedValueOnce(reason);
+    await expect(h.execute(saveAs)).rejects.toThrow(message);
+    expect(h.commit).toHaveBeenCalledOnce();
+    expect(h.saved).not.toHaveBeenCalled();
+    expect(h.documentState.isDirty()).toBe(true);
+    expect(h.wasm.hasUnsavedChanges()).toBe(true);
   });
 
   it('rejects stale and busy requests before entering the bridge lock', async () => {

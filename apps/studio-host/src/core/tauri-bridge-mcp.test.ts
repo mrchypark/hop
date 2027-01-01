@@ -14,6 +14,7 @@ vi.mock('@/upstream/ui', () => ({ showHwpPasswordDialog: dialog }));
 
 const { readFileSync } = await vi.importActual<{ readFileSync: (path: URL) => Uint8Array }>('node:fs');
 const docId = 'same-session';
+const requestId = 'save-as-id';
 const commit = vi.fn();
 let bridge: TauriBridge;
 
@@ -68,8 +69,10 @@ describe('noninteractive MCP save', () => {
     const hook = vi.fn();
     bridge.onBeforeExport = hook;
     commit.mockImplementation(async args => saved(path, args.expectedRevision + 1));
-    expect(await bridge.saveDocumentFromMcp(path)).toEqual(first);
-    expect(commit).toHaveBeenCalledWith({ docId, expectedRevision: 4, targetPath: path, data: expect.any(String) });
+    expect(await bridge.saveDocumentFromMcp(path, requestId)).toEqual(first);
+    expect(commit).toHaveBeenCalledWith({
+      requestId, docId, expectedRevision: 4, targetPath: path, data: expect.any(String),
+    });
     reopen(0, first.format, '초안 🌊');
     expect(bridge.currentDocumentId).toBe(docId);
     expect(bridge.getSourceFormat()).toBe(first.format);
@@ -80,21 +83,23 @@ describe('noninteractive MCP save', () => {
 
     bridge.insertText(0, 0, 0, '수정 ');
     bridge.markDocumentDirty();
-    await bridge.saveDocumentFromMcp(null);
-    expect(commit).toHaveBeenLastCalledWith({ docId, expectedRevision: 5, targetPath: null, data: expect.any(String) });
+    await bridge.saveDocumentFromMcp(null, 'save-id');
+    expect(commit).toHaveBeenLastCalledWith({
+      requestId: 'save-id', docId, expectedRevision: 5, targetPath: null, data: expect.any(String),
+    });
     expect(hook).toHaveBeenCalledTimes(2);
     reopen(1, first.format, '수정 초안 🌊');
   });
 
   it('rejects unbound saves, invalid paths, encryption and untracked replacement handles', async () => {
-    await expect(bridge.saveDocumentFromMcp(null)).rejects.toThrow('hop_save_as');
+    await expect(bridge.saveDocumentFromMcp(null, requestId)).rejects.toThrow('hop_save_as');
     for (const path of ['file.hwp', '/tmp/other.pdf', '/tmp/name\0.hwp']) {
-      await expect(bridge.saveDocumentFromMcp(path)).rejects.toThrow(McpSaveError);
+      await expect(bridge.saveDocumentFromMcp(path, requestId)).rejects.toThrow(McpSaveError);
     }
     bridge.requiresPasswordForSave = true;
-    await expect(bridge.saveDocumentFromMcp('/tmp/new.hwp')).rejects.toThrow('encrypted');
+    await expect(bridge.saveDocumentFromMcp('/tmp/new.hwp', requestId)).rejects.toThrow('encrypted');
     bridge.releaseDocument();
-    await expect(bridge.saveDocumentFromMcp('/tmp/new.hwp')).rejects.toThrow('No open document');
+    await expect(bridge.saveDocumentFromMcp('/tmp/new.hwp', requestId)).rejects.toThrow('No open document');
     expect(commit).not.toHaveBeenCalled();
     expect(bridge.isDocumentOperationPending).toBe(false);
   });
@@ -107,8 +112,8 @@ describe('noninteractive MCP save', () => {
         code: 'controlOmitted', subject: 'control', path: 'private', reason: 'unsupportedByOutputFormat',
       }] },
     }).mockImplementationOnce(() => { throw new Error('private'); });
-    await expect(bridge.saveDocumentFromMcp('/tmp/new.hwp')).rejects.toThrow('lose document content');
-    await expect(bridge.saveDocumentFromMcp('/tmp/new.hwp')).rejects.toThrow('export the current document safely');
+    await expect(bridge.saveDocumentFromMcp('/tmp/new.hwp', requestId)).rejects.toThrow('lose document content');
+    await expect(bridge.saveDocumentFromMcp('/tmp/new.hwp', requestId)).rejects.toThrow('export the current document safely');
     expect(commit).not.toHaveBeenCalled();
     expect(bridge.hasUnsavedChanges()).toBe(true);
   });
@@ -117,7 +122,7 @@ describe('noninteractive MCP save', () => {
     const before = document.title;
     for (const error of ['Save target already exists.', 'Private text.', new Error('/private/secret')]) {
       commit.mockRejectedValueOnce(error);
-      await expect(bridge.saveDocumentFromMcp('/tmp/file.hwpx')).rejects.toMatchObject({
+      await expect(bridge.saveDocumentFromMcp('/tmp/file.hwpx', requestId)).rejects.toMatchObject({
         message: error === 'Save target already exists.' ? error : 'Could not save document.',
       });
       expect(commit).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: 4 }));
@@ -126,14 +131,14 @@ describe('noninteractive MCP save', () => {
       expect(bridge.getSourceFormat()).toBe('hwp');
       expect(bridge.isDocumentOperationPending).toBe(false);
     }
-    await expect(bridge.saveDocumentFromMcp(null)).rejects.toThrow('hop_save_as');
+    await expect(bridge.saveDocumentFromMcp(null, requestId)).rejects.toThrow('hop_save_as');
     expect(invoke).not.toHaveBeenCalledWith('note_finder_recent_document', expect.anything());
   });
 
   it('excludes GUI operations and never applies a stale native reply', async () => {
     let finish!: (result: DesktopSaveResult) => void;
     commit.mockReturnValueOnce(new Promise<DesktopSaveResult>(resolve => { finish = resolve; }));
-    const pending = bridge.saveDocumentFromMcp('/tmp/out.hwp');
+    const pending = bridge.saveDocumentFromMcp('/tmp/out.hwp', requestId);
     expect(bridge.isDocumentOperationPending).toBe(true);
     await expect(bridge.saveDocumentFromCommand()).rejects.toThrow();
     expect(await bridge.confirmWindowClose()).toBe(false);

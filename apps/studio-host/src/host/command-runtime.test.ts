@@ -13,13 +13,21 @@ vi.mock('@/upstream/commands', () => ({
   insertCommands: [],
   pageCommands: [],
   tableCommands: [],
-  toolCommands: [],
+  toolCommands: [{ id: 'tool:options' }],
   viewCommands: [],
 }));
 vi.mock('@/command/commands/edit', () => ({ editCommands: [] }));
 vi.mock('@/command/commands/file', () => ({ fileCommands: [] }));
+vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true }));
+vi.mock('../ui/desktop-options-dialog', () => ({
+  DesktopOptionsDialog: vi.fn(class {
+    show = vi.fn();
+  }),
+}));
 
 import { createCommandRuntime } from './command-runtime';
+import { DesktopOptionsDialog } from '../ui/desktop-options-dialog';
+import type { CommandDef } from '@/upstream/commands';
 
 describe('createCommandRuntime', () => {
   afterEach(() => {
@@ -77,6 +85,24 @@ describe('createCommandRuntime', () => {
     deps.wasm.fileName = '다른 이름.hwpx';
     runtime.services.refreshDocumentStatus();
     expect(deps.setStatusMessage).toHaveBeenCalledWith('다른 이름.hwpx — 2페이지');
+  });
+
+  it('opens desktop preferences from Tools on home and retains document font candidates', () => {
+    const deps = dependencies(inputHandlerStub());
+    const fonts = vi.fn(() => ['Example']);
+    Object.assign(deps.wasm, { pageCount: 0, getDocumentFontCandidates: fonts });
+    const runtime = createCommandRuntime(deps as never);
+    const options = (registeredGroups.flat() as CommandDef[]).filter(command => command.id === 'tool:options');
+    expect(options).toHaveLength(1);
+    expect(options[0].canExecute).toBeUndefined();
+    options[0].execute(runtime.services);
+    const dialog = vi.mocked(DesktopOptionsDialog);
+    expect(dialog.mock.instances[0].show).toHaveBeenCalledOnce();
+    const getCandidates = dialog.mock.calls[0][1]!;
+    expect(getCandidates()).toEqual([]);
+    expect(fonts).not.toHaveBeenCalled();
+    deps.wasm.pageCount = 1;
+    expect(getCandidates()).toEqual(['Example']);
   });
 });
 

@@ -279,7 +279,7 @@ async function execute(editor: Editor, request: EditorRequest) {
   if (!('documentId' in request)) return describe(editor);
   const metadata = describe(editor, request.documentId);
   if (request.tool === 'hop_save' || request.tool === 'hop_save_as') {
-    const format = await saveFromMcp(editor, request.documentId, request.tool === 'hop_save_as' ? request.path : null);
+    const format = await saveFromMcp(editor, request);
     // Newer typing may have started pagination, but the commit already succeeded.
     return { ...documentMetadata(editor, request.documentId), format };
   }
