@@ -17,7 +17,7 @@ const target = { windowLabel, documentId };
 
 beforeEach(async () => {
   execute.mockReset().mockResolvedValue({ documentId });
-  invoke.mockReset().mockResolvedValue(undefined);
+  invoke.mockReset().mockImplementation(async command => command === 'is_mcp_request_active' ? true : undefined);
   dispose = await installMcpListener(execute);
   expect(invoke).toHaveBeenCalledExactlyOnceWith('register_mcp_editor', {
     channel: expect.objectContaining({ onmessage: expect.any(Function) }),
@@ -28,9 +28,9 @@ beforeEach(async () => {
 
 async function send(tool: string, args: object, expiresAt: unknown = Date.now() + 1000) {
   await channel.onmessage({ requestId: 'id', tool, arguments: args, expiresAt });
-  expect(invoke).toHaveBeenCalledTimes(1);
-  const [[command, reply]] = invoke.mock.calls;
-  expect(command).toBe('complete_mcp_request');
+  const replies = invoke.mock.calls.filter(([command]) => command === 'complete_mcp_request');
+  expect(replies).toHaveLength(1);
+  const [[, reply]] = replies;
   expect(reply.requestId).toBe('id');
   return reply;
 }
@@ -39,9 +39,46 @@ describe('window-scoped MCP listener', () => {
   it('defaults the paragraph range and only replies on the native completion command', async () => {
     expect(listen).not.toHaveBeenCalled();
     expect(await send('hop_read_text', target)).toMatchObject({ result: { documentId }, error: null });
+    expect(invoke).toHaveBeenNthCalledWith(1, 'is_mcp_request_active', { requestId: 'id' });
     expect(execute).toHaveBeenCalledWith({
       tool: 'hop_read_text', documentId, section: 0, startParagraph: 0, paragraphCount: 20,
     });
+  });
+
+  it('skips a queued edit from before OFF/ON but executes the new request', async () => {
+    const edit = { tool: 'hop_insert_text', arguments: { ...target, text: 'a' }, expiresAt: Date.now() + 1000 };
+    invoke.mockResolvedValueOnce(false);
+    await channel.onmessage({ ...edit, requestId: 'old' });
+    expect(invoke).toHaveBeenCalledWith('is_mcp_request_active', { requestId: 'old' });
+    expect(execute).not.toHaveBeenCalled();
+    await channel.onmessage({ ...edit, requestId: 'new' });
+    expect(invoke).toHaveBeenCalledWith('is_mcp_request_active', { requestId: 'new' });
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ tool: edit.tool, documentId, text: 'a' });
+  });
+
+  it('fails closed without exposing native errors when the activity check fails', async () => {
+    invoke.mockRejectedValueOnce(new Error('private detail'));
+    expect(await send('hop_save', target)).toMatchObject({ result: null, error: 'Editor request failed.' });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the deadline after waiting for the native check', async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = send('hop_undo', target);
+      vi.advanceTimersByTime(1001);
+      expect(await pending).toMatchObject({ result: null, error: 'Editor request expired.' });
+      expect(execute).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not execute if disposed while waiting for the native check', async () => {
+    const pending = send('hop_undo', target);
+    dispose();
+    expect(await pending).toMatchObject({ result: null });
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it('ignores channel messages after disposal', async () => {
@@ -69,16 +106,18 @@ describe('window-scoped MCP listener', () => {
     ['file:open', target],
   ] as const)('rejects invalid %s before dispatch', async (tool, args) => {
     expect(await send(tool, args)).toMatchObject({ result: null, error: expect.any(String) });
+    expect(invoke).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
   });
 
   it.each([Date.now() - 1, 'tomorrow', NaN])('rejects expired or invalid deadlines', async deadline => {
     expect(await send('hop_new_document', { windowLabel }, deadline)).toMatchObject({ result: null });
+    expect(invoke).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
   });
 
   it('accepts the full UTF-8 budget and does not retry after a native timeout', async () => {
-    invoke.mockRejectedValueOnce(new Error('timeout'));
+    invoke.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('timeout'));
     const text = '😀'.repeat(4096);
     await send('hop_insert_text', { ...target, text });
     expect(execute).toHaveBeenCalledExactlyOnceWith({ tool: 'hop_insert_text', documentId, text });
@@ -95,18 +134,20 @@ describe('window-scoped MCP listener', () => {
 describe('MCP save envelopes', () => {
   it('saves only the addressed document without a path', async () => {
     await send('hop_save', target);
-    expect(execute).toHaveBeenCalledExactlyOnceWith({ tool: 'hop_save', documentId });
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ tool: 'hop_save', documentId, requestId: 'id' });
   });
 
   it.each(['/tmp/새 문서.hwp', 'C:\\Docs\\draft.HWPX', 'D:/Work/test.hwp', '\\\\host\\share\\draft.hwpx'])(
     'passes an absolute destination unchanged: %s', async path => {
       await send('hop_save_as', { ...target, path });
-      expect(execute).toHaveBeenCalledExactlyOnceWith({ tool: 'hop_save_as', documentId, path });
+      expect(execute).toHaveBeenCalledExactlyOnceWith({ tool: 'hop_save_as', documentId, path, requestId: 'id' });
     },
   );
 
   it.each([
     ['hop_save', { windowLabel }],
+    ['hop_save', { ...target, requestId: 'forged' }],
+    ['hop_save_as', { ...target, path: '/tmp/private.hwp', requestId: 'forged' }],
     ['hop_save', { ...target, path: '/tmp/private.hwp' }],
     ['hop_save_as', { windowLabel, path: '/tmp/private.hwp' }],
     ['hop_save_as', target],

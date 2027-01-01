@@ -73,7 +73,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            mcp::settings::get_mcp_settings,
+            mcp::settings::set_mcp_enabled,
             mcp::register_mcp_editor,
+            mcp::is_mcp_request_active,
             mcp::complete_mcp_request,
             create_document,
             create_editor_window,

@@ -17,6 +17,7 @@ const EXISTS: &str = "Save target already exists.";
 const CHANGED: &str = "Source file changed, missing or unsafe.";
 const INVALID_EXPORT: &str = "Invalid document export.";
 const FAILED: &str = "Could not save document.";
+const INACTIVE: &str = "Unknown or expired editor request.";
 
 impl AppState {
     pub(crate) fn save_mcp_document(
@@ -25,7 +26,11 @@ impl AppState {
         expected_revision: u64,
         target_path: Option<String>,
         data: &str,
+        is_active: impl Fn() -> bool,
     ) -> Result<SaveResult, String> {
+        if !is_active() {
+            return Err(INACTIVE.into());
+        }
         let create = target_path.is_some();
         let path = {
             let mut sessions = self.sessions.lock().map_err(|_| FAILED)?;
@@ -57,7 +62,9 @@ impl AppState {
 
         let mut sessions = self.sessions.lock().map_err(|_| FAILED)?;
         let session = checked_session(&mut sessions, doc_id, expected_revision)?;
-        let file = persist(temp, &path, create, session)?;
+        // Parsing, staging and source checks may outlive the activation. Verify
+        // the same request again at publication without holding a bridge lock.
+        let file = persist(temp, &path, create, session, is_active)?;
         // Nothing after publication should turn a successful save into a retry.
         session.source_fingerprint = Some(
             file.metadata()
@@ -128,8 +135,12 @@ fn persist(
     path: &Path,
     create: bool,
     session: &DocumentSession,
+    is_active: impl FnOnce() -> bool,
 ) -> Result<fs::File, String> {
     if create {
+        if !is_active() {
+            return Err(INACTIVE.into());
+        }
         // Reject a concurrent creator even if the initial existence check passed.
         return temp
             .persist_noclobber(path)
@@ -145,6 +156,9 @@ fn persist(
     source_metadata(path)?;
     let mut file = fs::File::open(path).map_err(|_| CHANGED)?;
     verify_open_source(&mut file, path, baseline)?;
+    if !is_active() {
+        return Err(INACTIVE.into());
+    }
     temp.persist(path).map_err(|_| FAILED.into())
 }
 

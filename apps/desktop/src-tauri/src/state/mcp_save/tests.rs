@@ -51,7 +51,7 @@ fn save_as_rebinds_same_id_and_save_uses_live_bytes_for_both_formats() {
         let data = live_export(format);
         for destination in [target(&path), None] {
             let saved = state
-                .save_mcp_document(&id, revision, destination, &data)
+                .save_mcp_document(&id, revision, destination, &data, || true)
                 .unwrap();
             revision += 1;
             assert_eq!(saved.revision, revision);
@@ -91,7 +91,7 @@ fn rejects_invalid_state_paths_and_bytes_before_publication() {
     let encoded = live_export(DocumentFormat::Hwp);
     let save = |name: &str, rev, destination, data: &str| {
         state
-            .save_mcp_document(name, rev, destination, data)
+            .save_mcp_document(name, rev, destination, data, || true)
             .unwrap_err()
     };
     assert_eq!(save(&id, 1, None, &encoded), NO_FILE);
@@ -142,12 +142,15 @@ fn save_as_never_clobbers_even_when_the_target_appears_after_staging() {
     {
         let sessions = state.sessions.lock().unwrap();
         let session = sessions.session(&id).unwrap();
-        assert_eq!(persist(tmp, &path, true, session).unwrap_err(), EXISTS);
+        assert_eq!(
+            persist(tmp, &path, true, session, || true).unwrap_err(),
+            EXISTS
+        );
     }
     let data = live_export(DocumentFormat::Hwp);
     assert_eq!(
         state
-            .save_mcp_document(&id, 1, target(&path), &data)
+            .save_mcp_document(&id, 1, target(&path), &data, || true)
             .unwrap_err(),
         EXISTS
     );
@@ -171,7 +174,11 @@ fn save_refuses_changed_missing_or_unverified_source_and_keeps_session() {
         id
     };
     let data = live_export(DocumentFormat::Hwp);
-    let save = || state.save_mcp_document(&id, 1, None, &data).unwrap_err();
+    let save = || {
+        state
+            .save_mcp_document(&id, 1, None, &data, || true)
+            .unwrap_err()
+    };
     fs::write(&path, b"external").unwrap();
     assert_eq!(save(), CHANGED);
     assert_eq!(fs::read(&path).unwrap(), b"external");
@@ -234,17 +241,49 @@ fn never_replaces_links_or_their_targets() {
         .doc_id;
     let data = live_export(DocumentFormat::Hwp);
     assert_eq!(
-        state.save_mcp_document(&id, 1, None, &data).unwrap_err(),
+        state
+            .save_mcp_document(&id, 1, None, &data, || true)
+            .unwrap_err(),
         CHANGED
     );
     assert_eq!(fs::read(&original).unwrap(), b"original");
     fs::remove_file(&original).unwrap();
     assert_eq!(
         state
-            .save_mcp_document(&id, 1, target(&path), &data)
+            .save_mcp_document(&id, 1, target(&path), &data, || true)
             .unwrap_err(),
         EXISTS
     );
     assert!(path.is_symlink());
     assert!(!original.exists());
+}
+
+#[test]
+fn revoked_request_cannot_publish_a_staged_save_or_overwrite() {
+    use std::cell::Cell;
+
+    let dir = tempdir().unwrap();
+    let state = AppState::default();
+    let id = new_document(&state);
+    let path = dir.path().join("revoked.hwp");
+    let data = live_export(DocumentFormat::Hwp);
+    let save = |destination, revision| {
+        let active = Cell::new(true);
+        state.save_mcp_document(&id, revision, destination, &data, || active.replace(false))
+    };
+    assert_eq!(
+        state
+            .save_mcp_document(&id, 1, target(&path), "invalid", || false)
+            .unwrap_err(),
+        INACTIVE
+    );
+    assert_eq!(save(target(&path), 1).unwrap_err(), INACTIVE);
+    assert!(!path.exists());
+    let saved = state
+        .save_mcp_document(&id, 1, target(&path), &data, || true)
+        .unwrap();
+    let original = file_fingerprint(&path).unwrap();
+    assert_eq!(save(None, saved.revision).unwrap_err(), INACTIVE);
+    assert_eq!(file_fingerprint(&path).unwrap(), original);
+    assert_eq!(dir.path().read_dir().unwrap().count(), 1);
 }

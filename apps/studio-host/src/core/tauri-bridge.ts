@@ -237,7 +237,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
     return this.withDocumentOperation(() => this.saveDocument());
   }
 
-  async saveDocumentFromMcp(targetPath: string | null): Promise<DesktopSaveResult> {
+  async saveDocumentFromMcp(targetPath: string | null, requestId: string): Promise<DesktopSaveResult> {
     return this.withDocumentOperation(async () => {
       const docId = this.currentDocumentId;
       if (!docId) throw new McpSaveError('No open document.');
@@ -248,7 +248,7 @@ export class TauriBridge extends WasmBridge implements DesktopBridgeApi {
       }
       const data = mcpSaveData(this, format);
       const result = await this.invoke<DesktopSaveResult>('save_mcp_document', {
-        docId, expectedRevision: this.revision, targetPath, data,
+        requestId, docId, expectedRevision: this.revision, targetPath, data,
       }).catch((error: unknown) => { throw nativeSaveError(error); });
       if (this.currentDocumentId !== docId) throw new McpSaveError('Document changed during save.');
       if (result.docId !== docId || result.format !== format || !result.sourcePath) {

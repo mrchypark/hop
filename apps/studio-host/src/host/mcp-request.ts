@@ -1,17 +1,21 @@
 type Args = Record<string, unknown>;
 type Target = { documentId: string };
+export type SaveRequest = Target & { requestId: string } & (
+  | { tool: 'hop_save' }
+  | { tool: 'hop_save_as'; path: string }
+);
 export type OperationCall = { operation: string; params: Record<string, unknown> };
 export type OperationList = { filter: string; offset: number; limit: number };
 export type EditorRequest =
   | { tool: 'hop_get_document' | 'hop_new_document' }
   | { tool: 'hop_import_document'; format: 'hwp' | 'hwpx'; data: string }
-  | ({ tool: 'hop_save_as'; path: string } & Target)
+  | SaveRequest
   | ({ tool: 'hop_list_operations' } & OperationList)
   | ({ tool: 'hop_query' | 'hop_edit' } & Target & OperationCall)
   | ({ tool: 'hop_batch'; operations: OperationCall[] } & Target)
   | ({ tool: 'hop_read_text'; section: number; startParagraph: number; paragraphCount: number } & Target)
   | ({ tool: 'hop_insert_text'; text: string } & Target)
-  | ({ tool: 'hop_save' | 'hop_undo' | 'hop_redo' } & Target);
+  | ({ tool: 'hop_undo' | 'hop_redo' } & Target);
 
 export class McpRequestError extends Error {}
 
@@ -71,7 +75,7 @@ function index(value: unknown): number {
   return value;
 }
 
-function parseRequest(payload: Args, label: string): EditorRequest {
+function parseRequest(payload: Args, label: string, requestId: string): EditorRequest {
   const { tool, arguments: args } = payload;
   if (!isObject(args)) invalid();
   const { windowLabel, ...fields } = args;
@@ -116,9 +120,11 @@ function parseRequest(payload: Args, label: string): EditorRequest {
         || !/[\\/][^\\/]+\.hwpx?$/i.test(path)) {
         invalid('Use an absolute path to a new .hwp or .hwpx file.');
       }
-      return { tool, documentId, path };
+      return { tool, documentId, requestId, path };
     }
     case 'hop_save':
+      if (Object.keys(options).length) invalid();
+      return { tool, documentId, requestId };
     case 'hop_undo':
     case 'hop_redo':
       if (Object.keys(options).length) invalid();
@@ -135,14 +141,19 @@ export async function installMcpListener(execute: Execute): Promise<() => void> 
   const { Channel, invoke } = await import('@tauri-apps/api/core');
   const editor = getCurrentWebviewWindow();
   const channel = new Channel<Args>();
+  let disposed = false;
   channel.onmessage = async payload => {
     const requestId = payload?.requestId;
     if (typeof requestId !== 'string' || !requestId || requestId.length > 128) return;
     let result: object | null = null;
     let error: string | null = null;
     try {
-      const request = parseRequest(payload, editor.label);
-      if (index(payload.expiresAt) <= Date.now()) throw new McpRequestError('Editor request expired.');
+      const request = parseRequest(payload, editor.label, requestId);
+      const expiresAt = index(payload.expiresAt);
+      if (expiresAt <= Date.now()) throw new McpRequestError('Editor request expired.');
+      // A queued message may outlive its server even if MCP is already back on.
+      const active = await invoke<boolean>('is_mcp_request_active', { requestId });
+      if (active !== true || disposed || expiresAt <= Date.now()) throw new McpRequestError('Editor request expired.');
       const response = await execute(request);
       const json = JSON.stringify(response);
       if (json.length > MAX_RESPONSE_BYTES || new TextEncoder().encode(json).length > MAX_RESPONSE_BYTES) {
@@ -156,5 +167,8 @@ export async function installMcpListener(execute: Execute): Promise<() => void> 
     await invoke('complete_mcp_request', { requestId, result, error }).catch(() => {});
   };
   await invoke('register_mcp_editor', { channel });
-  return () => { channel.onmessage = () => {}; };
+  return () => {
+    disposed = true;
+    channel.onmessage = () => {};
+  };
 }

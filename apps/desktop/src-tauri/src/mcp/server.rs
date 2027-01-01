@@ -3,7 +3,7 @@ mod tools;
 #[cfg(test)]
 mod tests;
 
-use std::{env, net::Ipv4Addr};
+use std::{io, net::Ipv4Addr, thread};
 
 use axum::{
     extract::{Request, State},
@@ -18,11 +18,11 @@ use rmcp::{
     },
     ServerHandler,
 };
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, runtime::Builder, sync::oneshot, task::AbortHandle};
 
 use super::bridge;
 
-const DEFAULT_PORT: u16 = 32145;
+pub(super) const DEFAULT_PORT: u16 = 32145;
 // Includes the JSON-RPC envelope and base64 expansion of an 8 MiB document.
 const MAX_BODY_BYTES: usize = 12 * 1024 * 1024;
 
@@ -61,36 +61,64 @@ fn router(port: u16, handler: impl ServerHandler + Clone + 'static) -> Router {
         .route_layer(from_fn_with_state(host, local_only))
 }
 
-fn configured_port() -> Option<u16> {
-    if env::var("HOP_MCP").as_deref() != Ok("1") {
-        return None;
+fn editor_router(editors: bridge::PendingRequests, port: u16) -> Router {
+    let handler = tools::Editor(move |tool: &'static str, arguments| {
+        let editors = editors.clone();
+        async move { bridge::request_editor(&editors, tool, arguments).await }
+    });
+    router(port, handler)
+}
+
+// Axum spawns a task for every accepted connection. Give each activation its
+// own executor so stopping it also closes idle, partial and keep-alive requests.
+pub(super) struct Server {
+    task: AbortHandle,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Server {
+    // Reserve the port, but don't process any requests until the preference
+    // has been committed. Called from setup or a blocking worker, not async code.
+    pub(super) fn bind(
+        port: u16,
+        editors: bridge::PendingRequests,
+    ) -> io::Result<(Self, oneshot::Sender<()>)> {
+        let runtime = Builder::new_current_thread().enable_all().build()?;
+        let listener = runtime.block_on(TcpListener::bind((Ipv4Addr::LOCALHOST, port)))?;
+        let (activate, ready) = oneshot::channel();
+        let server = runtime.spawn(async move {
+            if ready.await.is_ok() {
+                let _ = axum::serve(listener, editor_router(editors, port)).await;
+            }
+        });
+        let task = server.abort_handle();
+        let worker = thread::Builder::new()
+            .name("hop-mcp".into())
+            .spawn(move || {
+                let _ = runtime.block_on(server);
+                // Don't wait for CPU-only export repairs already running.
+                runtime.shutdown_background();
+            })?;
+        Ok((
+            Self {
+                task,
+                worker: Some(worker),
+            },
+            activate,
+        ))
     }
-    match env::var("HOP_MCP_PORT") {
-        Err(env::VarError::NotPresent) => Some(DEFAULT_PORT),
-        Ok(value) if value.bytes().all(|byte| byte.is_ascii_digit()) => {
-            value.parse().ok().filter(|port| *port > 0)
-        }
-        _ => None,
+
+    pub(super) fn running(&self) -> bool {
+        !self.task.is_finished()
     }
 }
 
-pub(super) fn start(app: &tauri::AppHandle) {
-    let Some(port) = configured_port() else {
-        return;
-    };
-
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let Ok(listener) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await else {
-            eprintln!("HOP: local MCP listener unavailable");
-            return;
-        };
-        let handler = tools::Editor(move |tool: &'static str, arguments| {
-            let app = app.clone();
-            async move { bridge::dispatch(&app, tool, arguments).await }
-        });
-        if axum::serve(listener, router(port, handler)).await.is_err() {
-            eprintln!("HOP: local MCP server stopped");
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.task.abort();
+        if let Some(worker) = self.worker.take() {
+            // Return only after the listener and accepted sockets are released.
+            let _ = worker.join();
         }
-    });
+    }
 }

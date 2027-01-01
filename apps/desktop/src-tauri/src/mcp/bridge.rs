@@ -2,9 +2,9 @@ mod export;
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{ipc::Channel, AppHandle, Manager};
+use tauri::ipc::Channel;
 use tokio::sync::oneshot;
 use tokio::time::{timeout_at, Instant};
 use uuid::Uuid;
@@ -16,15 +16,6 @@ const EXPIRED: &str = "Editor request timed out. Check the document before retry
 const UNKNOWN_REQUEST: &str = "Unknown or expired editor request.";
 
 type Reply = Result<Value, String>;
-
-pub(super) async fn dispatch(
-    app: &AppHandle,
-    tool: &str,
-    arguments: Value,
-) -> Result<Value, String> {
-    let pending = app.state::<PendingRequests>();
-    request_editor(&pending, tool, arguments).await
-}
 
 pub(super) async fn request_editor(
     pending: &PendingRequests,
@@ -100,10 +91,24 @@ struct Registry {
     requests: HashMap<Uuid, Pending>,
 }
 
-#[derive(Default)]
-pub(crate) struct PendingRequests(Mutex<Registry>);
+impl Registry {
+    fn is_active(&self, label: &str, id: Uuid) -> bool {
+        self.requests
+            .get(&id)
+            .is_some_and(|request| request.label == label && Instant::now() < request.deadline)
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct PendingRequests(Arc<Mutex<Registry>>);
 
 impl PendingRequests {
+    pub(crate) fn is_active(&self, label: &str, id: Uuid) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|registry| registry.is_active(label, id))
+    }
+
     pub(super) fn connect(&self, label: &str, channel: Channel<Value>) -> Result<(), String> {
         if !is_editor_label(label) {
             return Err(WINDOW_UNAVAILABLE.into());
@@ -166,8 +171,7 @@ impl PendingRequests {
         error: Option<String>,
     ) -> Result<(), String> {
         let mut pending = self.0.lock().map_err(|_| "Editor bridge unavailable.")?;
-        let request = pending.requests.get(&id).ok_or(UNKNOWN_REQUEST)?;
-        if request.label != label || Instant::now() >= request.deadline {
+        if !pending.is_active(label, id) {
             return Err(UNKNOWN_REQUEST.into());
         }
         let request = pending.requests.remove(&id).ok_or(UNKNOWN_REQUEST)?;

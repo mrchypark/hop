@@ -1,0 +1,85 @@
+.mcp-settings {
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.mcp-settings p { margin: 6px 0 0; }
+.mcp-settings p:empty { margin: 0; }
+
+.mcp-heading,
+.mcp-endpoint:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mcp-heading {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.mcp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: 600 var(--font-size-md) var(--font-family-ui);
+  cursor: pointer;
+}
+
+.mcp-toggle::before {
+  content: '';
+  width: 34px;
+  height: 20px;
+  background: radial-gradient(circle at 10px, var(--color-surface) 7px, transparent 7.5px)
+    var(--color-text-muted);
+  border-radius: 20px;
+}
+
+.mcp-toggle[aria-checked="true"]::before {
+  background-color: var(--color-primary-dark);
+  transform: scaleX(-1);
+}
+
+@media (forced-colors: active) {
+  .mcp-toggle::before {
+    forced-color-adjust: none;
+    background: radial-gradient(circle at 10px, Canvas 7px, transparent 7.5px) ButtonText;
+  }
+  .mcp-toggle[aria-checked="true"]::before { background-color: Highlight; }
+}
+
+.mcp-toggle:is(:disabled, [aria-disabled="true"]) { opacity: .65; cursor: default; }
+.mcp-settings button:focus-visible,
+.opt-body .dialog-tab:focus-visible { outline: 2px solid var(--color-focus-border); outline-offset: -2px; }
+
+.mcp-status { font-weight: 600; }
+.mcp-status[data-running="true"] { color: var(--color-primary-dark); }
+.mcp-settings .mcp-scope { margin-top: 2px; color: var(--color-text-secondary); }
+.mcp-settings .mcp-error { color: var(--ui-danger); }
+.mcp-retry,
+.mcp-endpoint { margin-top: 10px; }
+
+.mcp-endpoint input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  font: var(--font-size-base) var(--font-family-mono);
+  text-align: left;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.mcp-warning {
+  padding: 9px 12px;
+  border: 1px solid var(--ui-warning-border);
+  border-radius: var(--radius-sm);
+  background: var(--ui-warning-bg);
+  color: var(--ui-warning-text);
+  word-break: keep-all;
+}
